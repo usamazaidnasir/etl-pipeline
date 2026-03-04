@@ -1,9 +1,4 @@
-"""
-CSV Extractor
-=============
-Extracts raw data from a CSV or TSV file into a pandas DataFrame.
-All values are read as strings to preserve raw dirty data for the transformer.
-"""
+
 import pandas as pd
 import logging
 from etl.extractors.base_extractor import BaseExtractor
@@ -14,7 +9,7 @@ logger = logging.getLogger(__name__)
 class CSVExtractor(BaseExtractor):
     """Extracts data from a delimiter-separated file (CSV or TSV)."""
 
-    def __init__(self, source_path: str, delimiter: str = "\t"):
+    def __init__(self, source_path: str, delimiter: str = ","):
         super().__init__(source_path)
         self.delimiter = delimiter
 
