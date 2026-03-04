@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.env
+*.log
+logs/
+.pytest_cache/
+.coverage
+htmlcov/
+.DS_Store
+*.ipynb_checkpoints/
+postgres_data/
