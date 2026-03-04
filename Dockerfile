@@ -11,9 +11,12 @@ RUN apt-get update && apt-get install -y \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies first (layer caching)
+# Copy requirements file first (better Docker caching)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+
+# Upgrade pip and install dependencies
+RUN pip install --upgrade pip \
+    && pip install --no-cache-dir --default-timeout=1000 --retries=5 -r requirements.txt
 
 # Copy project source
 COPY . .
@@ -21,5 +24,5 @@ COPY . .
 # Create logs directory
 RUN mkdir -p logs
 
-# Default command: run full pipeline (both scenarios)
+# Default command: run full pipeline
 CMD ["python", "main.py"]

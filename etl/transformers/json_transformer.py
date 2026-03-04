@@ -1,140 +1,117 @@
 """
-JSON Transformer
-================
-Flattens nested JSON records into 3 normalized relational tables:
-  - users             (one row per user)
-  - telephone_numbers (one row per phone number, FK -> users)
-  - jobs_history      (one row per job, FK -> users)
+JSON Transformer — Production Ready
+=====================================
+Handles millions of JSON records efficiently.
 
-Data quality issues handled:
-  - created_at / updated_at : malformed ISO timestamps with overflowed seconds
-  - logged_at               : Unix epoch integer -> timestamp
-  - dob / start / end       : ISO date strings -> Python date objects
-  - Missing optional fields : address, dob, is_active, car fields -> None
-  - telephone_numbers array : exploded into individual rows
-  - jobs_history array      : exploded into individual rows
+PERFORMANCE STRATEGY:
+  - Collect raw values in loop, parse entire columns vectorized after
+  - Vectorized epoch + ISO + overflowed-seconds timestamp parsing
+  - Vectorized date parsing for start, end (jobs_history)
+  - PII masked with SHA-256 BEFORE date parsing
 
-PII masked (SHA-256): name, dob, address, username, password, national_id,
-                      car_license_plate, phone_number
+TABLES PRODUCED:
+  users             : one row per user
+  telephone_numbers : one row per phone (FK -> users)
+  jobs_history      : one row per job   (FK -> users)
+
+PII MASKED (SHA-256):
+  users : name, dob, address, username, password, national_id, car_license_plate
+  phones: phone_number
 """
 import re
 import logging
-from datetime import datetime, timezone, date
-from typing import List, Dict, Optional
 import pandas as pd
+import numpy as np
+from typing import List, Dict
 from etl.transformers.base_transformer import BaseTransformer
 from etl.utils.pii_masker import mask_pii_columns
 
 logger = logging.getLogger(__name__)
 
 
-def parse_malformed_timestamp(value) -> Optional[datetime]:
+def parse_timestamps_vectorized(series: pd.Series) -> pd.Series:
     """
-    Parse timestamps that may be:
-      - Unix epoch integers (e.g. 881885008)
-      - Valid ISO strings (e.g. "2020-01-15T10:30:00")
-      - Malformed ISO with overflowed seconds (e.g. "2003-09-19T13:43:1063950217")
-
-    Strategy for overflow: truncate seconds string to first 2 chars mod 60.
+    Vectorized timestamp parsing — handles 3 formats:
+      1. Unix epoch integer  : 881885008
+      2. Standard ISO string : "2003-09-19T13:43:10"
+      3. Overflowed seconds  : "2003-09-19T13:43:1063950217" -> fixed
     """
-    if value is None:
-        return None
+    result = pd.Series([pd.NaT] * len(series), index=series.index, dtype='datetime64[ns]')
 
-    # Unix epoch integer
-    if isinstance(value, (int, float)):
-        try:
-            return datetime.fromtimestamp(int(value), tz=timezone.utc).replace(tzinfo=None)
-        except (OSError, OverflowError, ValueError):
-            return None
+    # Group 1: numeric epoch
+    numeric  = pd.to_numeric(series, errors='coerce')
+    num_mask = numeric.notna()
+    if num_mask.any():
+        converted = pd.to_datetime(numeric[num_mask], unit='s', errors='coerce', utc=True)
+        result[num_mask] = converted.dt.tz_localize(None).values
 
-    if not isinstance(value, str):
-        return None
+    # Group 2: string timestamps
+    str_mask = ~num_mask & series.notna() & (series.astype(str).str.strip() != '')
+    if str_mask.any():
+        str_vals = series[str_mask].astype(str).str.strip()
+        # Fix overflowed seconds: "T13:43:1063950217" -> "T13:43:10"
+        fixed  = str_vals.str.replace(r'(T\d{2}:\d{2}):(\d{2})\d+', r'\1:\2', regex=True)
+        parsed = pd.to_datetime(fixed, errors='coerce', format='mixed')
+        result[str_mask] = parsed.values
 
-    value = value.strip()
-
-    # Try standard ISO parse first
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        pass
-
-    # Fix overflowed seconds: "2003-09-19T13:43:1063950217" -> "2003-09-19T13:43:10"
-    match = re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):(\d+)", value)
-    if match:
-        base = match.group(1)
-        seconds = int(match.group(2)[:2]) % 60
-        try:
-            return datetime.strptime(f"{base}:{seconds:02d}", "%Y-%m-%dT%H:%M:%S")
-        except ValueError:
-            pass
-
-    logger.warning(f"[JSONTransformer] Unparseable timestamp: '{value}' -> NULL")
-    return None
+    return result
 
 
-def parse_date_field(value: str) -> Optional[date]:
-    """Parse an ISO date string (YYYY-MM-DD) to a Python date object."""
-    if not value or not isinstance(value, str):
-        return None
-    try:
-        return datetime.strptime(value.strip(), "%Y-%m-%d").date()
-    except ValueError:
-        logger.warning(f"[JSONTransformer] Unparseable date: '{value}' -> NULL")
-        return None
+def parse_dates_vectorized(series: pd.Series) -> pd.Series:
+    """Parse ISO date strings (YYYY-MM-DD) vectorized.
+    Returns datetime64[ns] (NaT for nulls) — compatible with PostgreSQL DATE columns.
+    Do NOT use .dt.date which creates mixed object dtype that psycopg2 cannot handle.
+    """
+    return pd.to_datetime(series, errors='coerce', format='%Y-%m-%d')
 
 
 class JSONTransformer(BaseTransformer):
     """Transforms raw JSON records into 3 normalized tables."""
 
     def transform(self, data: List[Dict]) -> dict:
-        logger.info(f"[JSONTransformer] Starting transformation of {len(data)} records...")
+        logger.info(f"[JSONTransformer] Starting transformation of {len(data):,} records...")
 
-        users_rows  = []
-        phone_rows  = []
-        job_rows    = []
+        users_rows = []
+        phone_rows = []
+        job_rows   = []
 
         for record in data:
-            user_id = record.get("user_id")
+            user_id = record.get('user_id')
             if not user_id:
                 logger.warning("[JSONTransformer] Record missing user_id — skipping")
                 continue
 
-            details = record.get("user_details", {})
+            details = record.get('user_details', {}) or {}
 
-            # ── users ─────────────────────────────────────────────────
+            # Collect raw values — parsed vectorized after DataFrame creation
             users_rows.append({
-                "user_id":           user_id,
-                "name":              details.get("name"),
-                "dob":               parse_date_field(details.get("dob")),
-                "address":           details.get("address"),
-                "username":          details.get("username"),
-                "password":          details.get("password"),
-                "national_id":       details.get("national_id"),
-                "created_at":        parse_malformed_timestamp(record.get("created_at")),
-                "updated_at":        parse_malformed_timestamp(record.get("updated_at")),
-                "logged_at":         parse_malformed_timestamp(record.get("logged_at")),
-                "is_active":         record.get("is_active"),
-                "car_license_plate": record.get("car_license_plate"),
-                "car_brand":         record.get("car_brand"),
+                'user_id':           user_id,
+                'name':              details.get('name'),
+                'dob':               details.get('dob'),
+                'address':           details.get('address'),
+                'username':          details.get('username'),
+                'password':          details.get('password'),
+                'national_id':       details.get('national_id'),
+                'created_at':        record.get('created_at'),
+                'updated_at':        record.get('updated_at'),
+                'logged_at':         record.get('logged_at'),
+                'is_active':         record.get('is_active'),
+                'car_license_plate': record.get('car_license_plate'),
+                'car_brand':         record.get('car_brand'),
             })
 
-            # ── telephone_numbers ──────────────────────────────────────
-            for phone in details.get("telephone_numbers", []):
-                phone_rows.append({
-                    "user_id":      user_id,
-                    "phone_number": phone,
-                })
+            for phone in details.get('telephone_numbers', []):
+                phone_rows.append({'user_id': user_id, 'phone_number': phone})
 
-            # ── jobs_history ───────────────────────────────────────────
-            for job in record.get("jobs_history", []):
+            for job in record.get('jobs_history', []):
                 job_rows.append({
-                    "id":          job.get("id"),
-                    "user_id":     user_id,
-                    "occupation":  job.get("occupation"),
-                    "employer":    job.get("employer"),
-                    "is_fulltime": job.get("is_fulltime"),
-                    "start":       parse_date_field(job.get("start")),
-                    "end":         parse_date_field(job.get("end")),
+                    'id':          job.get('id'),
+                    'user_id':     user_id,
+                    'occupation':  job.get('occupation'),
+                    'employer':    job.get('employer'),
+                    'is_fulltime': job.get('is_fulltime'),
+                    'start':       job.get('start'),
+                    'end':         job.get('end'),
                 })
 
         # Build DataFrames
@@ -142,24 +119,38 @@ class JSONTransformer(BaseTransformer):
         phones_df = pd.DataFrame(phone_rows)
         jobs_df   = pd.DataFrame(job_rows)
 
-        # Add surrogate PK for telephone_numbers
-        phones_df.insert(0, "id", range(1, len(phones_df) + 1))
-
-        # Mask PII
+        # ── Step 1: Mask PII FIRST (while all columns are still raw strings) ──
+        # dob, name, etc. must be hashed before any type conversion,
+        # otherwise parse_dates_vectorized would produce datetime64 which
+        # mask_pii_columns cannot hash, causing InvalidDatetimeFormat on load.
         users_df  = mask_pii_columns(users_df, [
-            "name", "dob", "address", "username",
-            "password", "national_id", "car_license_plate",
+            'name', 'dob', 'address', 'username',
+            'password', 'national_id', 'car_license_plate',
         ])
-        phones_df = mask_pii_columns(phones_df, ["phone_number"])
+        phones_df = mask_pii_columns(phones_df, ['phone_number'])
+
+        # ── Step 2: Surrogate PK for telephone_numbers ──
+        if not phones_df.empty:
+            phones_df.insert(0, 'id', range(1, len(phones_df) + 1))
+
+        # ── Step 3: Vectorized timestamp parsing (after PII masking) ──
+        for col in ['created_at', 'updated_at', 'logged_at']:
+            users_df[col] = parse_timestamps_vectorized(users_df[col])
+
+        # ── Step 4: Vectorized date parsing for jobs only ──
+        # dob is now a SHA-256 hash string — do NOT parse it as a date
+        for col in ['start', 'end']:
+            jobs_df[col] = parse_dates_vectorized(jobs_df[col])
 
         logger.info(
             f"[JSONTransformer] Done -> "
-            f"users={len(users_df)}, "
-            f"telephone_numbers={len(phones_df)}, "
-            f"jobs_history={len(jobs_df)}"
+            f"users={len(users_df):,}, "
+            f"telephone_numbers={len(phones_df):,}, "
+            f"jobs_history={len(jobs_df):,}"
         )
+
         return {
-            "users":             users_df,
-            "telephone_numbers": phones_df,
-            "jobs_history":      jobs_df,
+            'users':             users_df,
+            'telephone_numbers': phones_df,
+            'jobs_history':      jobs_df,
         }

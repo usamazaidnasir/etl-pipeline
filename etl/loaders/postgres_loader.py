@@ -1,20 +1,4 @@
-"""
-PostgreSQL Loader
-=================
-Creates tables with correct schema and loads DataFrames into PostgreSQL.
 
-Tables created:
-  test               - from CSV
-  users              - from JSON
-  telephone_numbers  - from JSON (FK -> users)
-  jobs_history       - from JSON (FK -> users)
-
-Features:
-  - Creates tables if they don't exist (idempotent)
-  - Loads in FK-safe order (users before dependent tables)
-  - Uses pandas to_sql with multi-row insert for performance
-  - Truncates tables before reload to avoid duplicates on re-run
-"""
 import pandas as pd
 import logging
 from sqlalchemy import create_engine, text
@@ -42,7 +26,7 @@ DDL = {
         CREATE TABLE IF NOT EXISTS users (
             user_id           UUID PRIMARY KEY,
             name              TEXT,
-            dob               DATE,
+            dob               TEXT,
             address           TEXT,
             username          TEXT,
             password          TEXT,
