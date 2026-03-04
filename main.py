@@ -1,15 +1,4 @@
-"""
-ETL Pipeline - Main Orchestrator
-=================================
-Scenario 1: CSV  -> clean/transform -> PostgreSQL (table: test)
-Scenario 2: JSON -> clean/transform -> PostgreSQL (tables: users, telephone_numbers, jobs_history)
 
-Usage:
-  python main.py                  # Run both scenarios
-  python main.py --scenario csv   # CSV only
-  python main.py --scenario json  # JSON only
-  python main.py --csv-path data/test.csv --json-path data/test.json
-"""
 
 import os
 import sys

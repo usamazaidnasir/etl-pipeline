@@ -1,16 +1,4 @@
-"""
-Base Extractor
-==============
-Abstract base class for all data extractors.
-To add a new data source (API, S3, database, Excel, etc.),
-create a new class that inherits from BaseExtractor and implements extract().
 
-Example:
-    class APIExtractor(BaseExtractor):
-        def extract(self):
-            response = requests.get(self.source_path)
-            return pd.DataFrame(response.json())
-"""
 from abc import ABC, abstractmethod
 import os
 import pandas as pd

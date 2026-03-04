@@ -1,11 +1,4 @@
-"""
-Logger Setup
-============
-Configures consistent logging for the entire ETL pipeline.
-  - Console handler : INFO level and above
-  - File handler    : DEBUG level, rotating (5MB max, 3 backups)
-  - Log file        : logs/etl_pipeline.log
-"""
+
 import logging
 import os
 from logging.handlers import RotatingFileHandler
