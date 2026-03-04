@@ -6,7 +6,7 @@ Handles millions of JSON records efficiently.
 PERFORMANCE STRATEGY:
   - Collect raw values in loop, parse entire columns vectorized after
   - Vectorized epoch + ISO + overflowed-seconds timestamp parsing
-  - Vectorized date parsing for start, end (jobs_history)
+  - Vectorized date parsing for dob, start, end
   - PII masked with SHA-256 BEFORE date parsing
 
 TABLES PRODUCED:
@@ -14,9 +14,10 @@ TABLES PRODUCED:
   telephone_numbers : one row per phone (FK -> users)
   jobs_history      : one row per job   (FK -> users)
 
-PII MASKED (SHA-256):
-  users : name, dob, address, username, password, national_id, car_license_plate
-  phones: phone_number
+PII MASKING STRATEGY:
+  users : name, address, username, password, national_id, car_license_plate -> SHA-256
+          dob -> year only (e.g. 1990-05-14 -> 1990-01-01) keeps DATE type per spec
+  phones: phone_number -> SHA-256
 """
 import re
 import logging
@@ -63,6 +64,22 @@ def parse_dates_vectorized(series: pd.Series) -> pd.Series:
     Do NOT use .dt.date which creates mixed object dtype that psycopg2 cannot handle.
     """
     return pd.to_datetime(series, errors='coerce', format='%Y-%m-%d')
+
+
+def mask_dob(series: pd.Series) -> pd.Series:
+    """
+    Mask date of birth by keeping year only, setting month/day to 01-01.
+    e.g. 1990-05-14 -> 1990-01-01
+
+    This satisfies BOTH requirements:
+      - dob must be of type DATE (per spec)
+      - PII must be masked (exact birthday hidden, year retained for analytics)
+    """
+    parsed = pd.to_datetime(series, errors='coerce', format='%Y-%m-%d')
+    masked = parsed.dt.year.apply(
+        lambda y: f"{int(y)}-01-01" if pd.notna(y) else None
+    )
+    return pd.to_datetime(masked, errors='coerce', format='%Y-%m-%d')
 
 
 class JSONTransformer(BaseTransformer):
@@ -119,26 +136,26 @@ class JSONTransformer(BaseTransformer):
         phones_df = pd.DataFrame(phone_rows)
         jobs_df   = pd.DataFrame(job_rows)
 
-        # ── Step 1: Mask PII FIRST (while all columns are still raw strings) ──
-        # dob, name, etc. must be hashed before any type conversion,
-        # otherwise parse_dates_vectorized would produce datetime64 which
-        # mask_pii_columns cannot hash, causing InvalidDatetimeFormat on load.
+        # ── Step 1: Mask dob — year only, valid DATE (1990-05-14 -> 1990-01-01) ──
+        users_df['dob'] = mask_dob(users_df['dob'])
+
+        # ── Step 2: Mask remaining PII columns with SHA-256 ──
         users_df  = mask_pii_columns(users_df, [
-            'name', 'dob', 'address', 'username',
+            'name', 'address', 'username',
             'password', 'national_id', 'car_license_plate',
         ])
         phones_df = mask_pii_columns(phones_df, ['phone_number'])
 
-        # ── Step 2: Surrogate PK for telephone_numbers ──
+        # ── Step 3: Surrogate PK for telephone_numbers ──
         if not phones_df.empty:
             phones_df.insert(0, 'id', range(1, len(phones_df) + 1))
 
-        # ── Step 3: Vectorized timestamp parsing (after PII masking) ──
+        # ── Step 4: Vectorized timestamp parsing ──
         for col in ['created_at', 'updated_at', 'logged_at']:
             users_df[col] = parse_timestamps_vectorized(users_df[col])
 
-        # ── Step 4: Vectorized date parsing for jobs only ──
-        # dob is now a SHA-256 hash string — do NOT parse it as a date
+        # ── Step 5: Vectorized date parsing for jobs ──
+        # dob already datetime64[ns] from mask_dob — no need to reparse
         for col in ['start', 'end']:
             jobs_df[col] = parse_dates_vectorized(jobs_df[col])
 

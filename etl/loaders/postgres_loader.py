@@ -26,7 +26,7 @@ DDL = {
         CREATE TABLE IF NOT EXISTS users (
             user_id           UUID PRIMARY KEY,
             name              TEXT,
-            dob               TEXT,
+            dob               DATE,
             address           TEXT,
             username          TEXT,
             password          TEXT,
