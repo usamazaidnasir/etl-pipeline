@@ -1,3 +1,7 @@
+Here's the full README content:
+
+---
+
 # ETL Pipeline — Data Engineer Technical Test
 
 A production-grade ETL pipeline built with Python 3.11, SQLAlchemy, and PostgreSQL.
@@ -5,13 +9,13 @@ Supports ingestion from CSV and JSON sources with data cleaning, PII masking, an
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 etl_pipeline/
 ├── data/
-│   ├── test.csv              # Source CSV file
-│   └── test.json             # Source JSON file
+│   ├── test.csv              # Source CSV file (add before running)
+│   └── test.json             # Source JSON file (add before running)
 ├── etl/
 │   ├── extractors/
 │   │   ├── base_extractor.py  # Abstract base class (extend for new sources)
@@ -31,7 +35,7 @@ etl_pipeline/
 │   ├── test_csv_transformer.py
 │   └── test_json_transformer.py
 ├── notebooks/
-│   └── etl_demo.ipynb
+│   └── etl_demo.ipynb          # Full pipeline execution with outputs
 ├── logs/                       # Auto-created at runtime
 ├── main.py                     # Pipeline entry point
 ├── requirements.txt
@@ -42,71 +46,111 @@ etl_pipeline/
 
 ---
 
-## 🗄️ Database Tables
+## Database Tables
 
-### From CSV → `test`
+### From CSV: test
+
 | Column | Type | Notes |
 |---|---|---|
-| id | INTEGER PK | Unique identifier |
+| id | INTEGER PK | Unique identifier, duplicates dropped |
 | name | TEXT | SHA-256 masked |
 | address | TEXT | SHA-256 masked |
 | color | VARCHAR | |
-| created_at | TIMESTAMP | Parsed from mixed formats |
+| created_at | TIMESTAMP | Parsed from mixed date formats |
 | last_login | TIMESTAMP | Converted from Unix epoch |
 | is_claimed | BOOLEAN | Normalized from messy strings |
 | paid_amount | NUMERIC(12,2) | 2 decimal places |
 
-### From JSON → `users`, `telephone_numbers`, `jobs_history`
-- `telephone_numbers.user_id` → FK to `users.user_id`
-- `jobs_history.user_id` → FK to `users.user_id`
-- All PII fields hashed with SHA-256
+### From JSON: users, telephone_numbers, jobs_history
+
+| Relationship | Detail |
+|---|---|
+| telephone_numbers.user_id | FK to users.user_id ON DELETE CASCADE |
+| jobs_history.user_id | FK to users.user_id ON DELETE CASCADE |
 
 ---
 
-## 🚀 Option A: Run with Docker (Recommended)
+## How to Run
 
 ### Prerequisites
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) installed and running
 
-### Steps
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) installed and running
+- Python 3.11
+- Jupyter Notebook
+
+### Step 1 — Clone the repository
 
 ```bash
-# 1. Clone the repo
-git clone https://github.com/YOUR_USERNAME/etl-pipeline.git
+git clone https://github.com/usamazaidnasir/etl-pipeline.git
 cd etl-pipeline
-
-# 2. Run everything with one command
-docker-compose up --build
 ```
 
-This will:
-1. Start a PostgreSQL 15 container (`etl_postgres`)
-2. Wait for it to be healthy
-3. Run the ETL pipeline (`etl_pipeline`) against both CSV and JSON files
-4. Load all data into the database
+### Step 2 — Add your data files
 
-### Verify the data was loaded
+Place the provided files into the data folder:
+
+```
+etl-pipeline/
+  data/
+    test.csv
+    test.json
+```
+
+### Step 3 — Start the PostgreSQL database
 
 ```bash
-# Connect to the PostgreSQL container
-docker exec -it etl_postgres psql -U etl_user -d etl_db
+docker-compose up -d postgres
+```
 
-# Run queries
+This starts a PostgreSQL 15 container in the background at localhost:5432.
+
+Verify it is running:
+
+```bash
+docker ps
+```
+
+You should see etl_postgres with status Up.
+
+### Step 4 — Install Python dependencies
+
+```bash
+pip install -r requirements.txt
+pip install jupyter
+```
+
+### Step 5 — Run the pipeline via Jupyter Notebook
+
+```bash
+jupyter notebook notebooks/etl_demo.ipynb
+```
+
+Open the notebook and run all cells. The notebook will:
+1. Connect to the PostgreSQL container at localhost:5432
+2. Extract data from both CSV and JSON files
+3. Transform and clean all data
+4. Load everything into PostgreSQL with output shown at each step
+
+### Step 6 — Verify the data was loaded
+
+The notebook includes a verification cell that queries row counts for all tables. You can also connect directly:
+
+```bash
+docker exec -it etl_postgres psql -U etl_user -d etl_db
+```
+
+```sql
 SELECT COUNT(*) FROM test;
 SELECT COUNT(*) FROM users;
 SELECT COUNT(*) FROM telephone_numbers;
 SELECT COUNT(*) FROM jobs_history;
 
-# Preview
 SELECT * FROM test LIMIT 5;
-SELECT u.user_id, t.phone_number FROM users u JOIN telephone_numbers t ON u.user_id = t.user_id LIMIT 5;
-```
 
-### Run only one scenario
-
-```bash
-docker-compose run etl_pipeline python main.py --scenario csv
-docker-compose run etl_pipeline python main.py --scenario json
+SELECT u.user_id, t.phone_number
+FROM users u
+JOIN telephone_numbers t ON u.user_id = t.user_id
+LIMIT 5;
 ```
 
 ### Tear down
@@ -117,115 +161,71 @@ docker-compose down -v
 
 ---
 
-## 🐍 Option B: Run Locally (without Docker)
-
-### Prerequisites
-- Python 3.11
-- PostgreSQL running locally
-
-### Steps
+## Running Unit Tests
 
 ```bash
-# 1. Clone and enter project
-git clone https://github.com/YOUR_USERNAME/etl-pipeline.git
-cd etl-pipeline
-
-# 2. Create virtual environment
-python3.11 -m venv venv
-source venv/bin/activate      # Mac/Linux
-venv\Scripts\activate         # Windows
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Configure database connection
-cp .env.example .env
-# Edit .env with your PostgreSQL credentials
-
-# 5. Run the pipeline
-python main.py               # Both scenarios
-python main.py --scenario csv
-python main.py --scenario json
-```
-
----
-
-## 🧪 Running Unit Tests
-
-```bash
-# From project root
 pytest tests/ -v
 
-# With coverage report
 pytest tests/ -v --cov=etl --cov-report=term-missing
 ```
 
 ---
 
-## 📓 Jupyter Notebook
+## PII Masking Strategy
 
-```bash
-# Install Jupyter if not already installed
-pip install jupyter
+Personally Identifiable Information is masked before loading into the database.
 
-# Launch
-jupyter notebook notebooks/etl_demo.ipynb
-```
+| Method | Fields |
+|---|---|
+| SHA-256 hash | CSV: name, address |
+| SHA-256 hash | JSON: name, address, username, password, national_id, car_license_plate, phone_number |
+| Year-only date masking | JSON: dob — 1990-05-14 becomes 1990-01-01, preserves DATE type while hiding exact birthday |
 
----
-
-## 🔒 PII Masking Strategy
-
-Personally Identifiable Information is masked using **SHA-256 hashing**:
-- Consistent: same input always produces the same hash
-- Irreversible: original value cannot be recovered
-- Join-safe: hashed foreign keys remain linkable
-
-**Masked fields:**
-- CSV: `name`, `address`
-- JSON users: `name`, `dob`, `address`, `username`, `password`, `national_id`, `car_license_plate`
-- JSON phones: `phone_number`
+SHA-256 hashing is consistent so the same input always produces the same hash, keeping hashed foreign keys joinable across tables.
 
 ---
 
-## 🔧 Extending the Pipeline
+## Extending the Pipeline
 
-### Add a new data source (e.g. API)
+### Add a new data source
+
 ```python
 from etl.extractors.base_extractor import BaseExtractor
 
 class APIExtractor(BaseExtractor):
     def extract(self):
-        # Your API logic here
+        # fetch from API, return DataFrame or list of dicts
         pass
 ```
 
-### Add a new destination (e.g. S3, BigQuery)
+### Add a new destination
+
 ```python
 from etl.loaders.base_loader import BaseLoader
 
 class S3Loader(BaseLoader):
     def load(self, tables: dict):
-        # Your S3 logic here
+        # write DataFrames to S3 as parquet
         pass
 ```
 
 ---
 
-## 📋 Expected Output
+## Expected Output
 
-After running, you should see logs like:
+After running the notebook you will see logs similar to:
+
 ```
-2024-01-15 10:00:01 | INFO     | etl_pipeline | Logging initialized.
-2024-01-15 10:00:01 | INFO     | ...          | SCENARIO 1: CSV Pipeline
-2024-01-15 10:00:01 | INFO     | CSVExtractor | Extracted 25 rows from data/test.csv
-2024-01-15 10:00:01 | INFO     | CSVTransformer | Transformation complete. 25 rows ready.
-2024-01-15 10:00:02 | INFO     | PostgreSQLLoader | Loaded 25 rows into 'test'
-2024-01-15 10:00:02 | INFO     | ...          | SCENARIO 2: JSON Pipeline
-2024-01-15 10:00:02 | INFO     | JSONExtractor | Extracted 30 records from data/test.json
-2024-01-15 10:00:02 | INFO     | JSONTransformer | users: 30, phones: 97, jobs: 47
-2024-01-15 10:00:03 | INFO     | PostgreSQLLoader | Loaded 30 rows into 'users'
-2024-01-15 10:00:03 | INFO     | PostgreSQLLoader | Loaded 97 rows into 'telephone_numbers'
-2024-01-15 10:00:03 | INFO     | PostgreSQLLoader | Loaded 47 rows into 'jobs_history'
-2024-01-15 10:00:03 | INFO     | etl_pipeline | All pipelines completed successfully.
+INFO | [PostgreSQLLoader] Connection test: OK
+INFO | SCENARIO 1: CSV Pipeline starting...
+INFO | [CSVExtractor]    Extracted rows from: data/test.csv
+INFO | [CSVTransformer]  Complete -> clean rows ready
+INFO | [PostgreSQLLoader] Loaded rows -> test
+INFO | SCENARIO 2: JSON Pipeline starting...
+INFO | [JSONExtractor]   Extracted records from: data/test.json
+INFO | [JSONTransformer] Done -> users, telephone_numbers, jobs_history
+INFO | [PostgreSQLLoader] Loaded rows -> users
+INFO | [PostgreSQLLoader] Loaded rows -> telephone_numbers
+INFO | [PostgreSQLLoader] Loaded rows -> jobs_history
+INFO | STATUS: SUCCESS - All data loaded into PostgreSQL
 ```
