@@ -1,18 +1,4 @@
-"""
-PII Masker
-==========
-Masks Personally Identifiable Information using SHA-256 hashing.
 
-Why SHA-256?
-  - Irreversible: original value cannot be recovered
-  - Consistent: same input always produces the same hash (join-safe)
-  - Industry standard approach for data pipeline PII masking
-
-Fields masked in this pipeline:
-  CSV  : name, address
-  JSON : name, dob, address, username, password, national_id,
-         car_license_plate, phone_number
-"""
 import hashlib
 import logging
 import pandas as pd
