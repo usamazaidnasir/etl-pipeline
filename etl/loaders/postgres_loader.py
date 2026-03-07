@@ -1,4 +1,4 @@
-
+import io
 import pandas as pd
 import logging
 from sqlalchemy import create_engine, text
@@ -11,7 +11,8 @@ logger = logging.getLogger(__name__)
 DDL = {
     "test": """
         CREATE TABLE IF NOT EXISTS test (
-            id           INTEGER PRIMARY KEY,
+            row_hash     TEXT PRIMARY KEY,
+            id           INTEGER,
             name         TEXT,
             address      TEXT,
             color        VARCHAR(50),
@@ -108,29 +109,66 @@ class PostgreSQLLoader(BaseLoader):
                         pass  # Table may not exist yet on first run
             conn.commit()
 
+    def _load_table(self, df: pd.DataFrame, table_name: str):
+        """
+        Load DataFrame into PostgreSQL.
+        Uses COPY command for large tables (>100k rows) — much faster than INSERT.
+        Uses standard to_sql INSERT for small tables.
+        Truncate and COPY run in same transaction to avoid duplicate key errors.
+        """
+        if len(df) > 100000:
+            # COPY command — streams CSV buffer directly into PostgreSQL
+            buffer = io.StringIO()
+            df.to_csv(buffer, index=False, header=False, na_rep='')
+            buffer.seek(0)
+
+            columns = ', '.join(f'"{col}"' for col in df.columns)
+
+            with self.engine.begin() as conn:
+                raw_conn = conn.connection
+                cursor = raw_conn.cursor()
+                # Truncate inside same transaction to avoid duplicate key errors
+                cursor.execute(f'TRUNCATE TABLE "{table_name}" RESTART IDENTITY CASCADE')
+                cursor.copy_expert(
+                    f'COPY "{table_name}" ({columns}) FROM STDIN WITH CSV NULL \'\'',
+                    buffer
+                )
+            logger.info(f"[PostgreSQLLoader] COPY loaded {len(df):,} rows -> '{table_name}'")
+
+        else:
+            # Standard INSERT for small tables
+            df.to_sql(
+                table_name,
+                self.engine,
+                if_exists="append",
+                index=False,
+                method="multi",
+                chunksize=10000,
+            )
+            logger.info(f"[PostgreSQLLoader] INSERT loaded {len(df):,} rows -> '{table_name}'")
+
     def load(self, tables: dict) -> None:
         """Load all tables into PostgreSQL in FK-safe order."""
         self._create_tables(list(tables.keys()))
         self._truncate_tables(list(tables.keys()))
 
-        # Load in FK-safe order
         for table_name in LOAD_ORDER:
             if table_name not in tables:
                 continue
+
             df = tables[table_name]
+
             if df.empty:
                 logger.warning(f"[PostgreSQLLoader] Skipping empty table: '{table_name}'")
                 continue
+
             try:
                 df_clean = df.where(pd.notna(df), other=None)
-                df_clean.to_sql(
-                    table_name,
-                    self.engine,
-                    if_exists="append",
-                    index=False,
-                    method="multi",
-                )
-                logger.info(f"[PostgreSQLLoader] Loaded {len(df_clean)} rows -> '{table_name}'")
+                self._load_table(df_clean, table_name)
+
             except SQLAlchemyError as e:
                 logger.error(f"[PostgreSQLLoader] Failed loading '{table_name}': {e}")
+                raise
+            except Exception as e:
+                logger.error(f"[PostgreSQLLoader] Unexpected error loading '{table_name}': {e}")
                 raise
